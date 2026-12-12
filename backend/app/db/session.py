@@ -90,7 +90,15 @@ async def init_db() -> None:
 
     logger.info("Initialising database tables…")
     async with engine.begin() as conn:
+        await conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector")
         await conn.run_sync(Base.metadata.create_all)
+        await conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id)"
+        )
+        await conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS idx_chunks_search ON chunks "
+            "USING gin (to_tsvector('english', text))"
+        )
     logger.info("Database tables ready.")
 
 

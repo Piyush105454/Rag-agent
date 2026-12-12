@@ -26,6 +26,7 @@ class ParsedPage:
     page_number: int
     text: str
     tables: List[str] = field(default_factory=list)
+    record: dict | None = None
 
 
 @dataclass

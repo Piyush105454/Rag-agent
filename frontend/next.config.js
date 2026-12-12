@@ -20,7 +20,7 @@ const nextConfig = {
     return [
       {
         source: "/api/backend/:path*",
-        destination: `${process.env.NEXT_PUBLIC_BACKEND_INTERNAL_URL || "http://backend:8000"}/:path*`,
+        destination: `${process.env.NEXT_PUBLIC_BACKEND_INTERNAL_URL || "http://127.0.0.1:8000"}/:path*`,
       },
     ];
   },

@@ -132,12 +132,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         settings.embed_device,
     )
     try:
-        from sentence_transformers import SentenceTransformer  # type: ignore[import]
-        embed_model = SentenceTransformer(
-            settings.embed_model, device=settings.embed_device
-        )
-        app.state.embed_model = embed_model
-        logger.info("Embedding model loaded successfully.")
+        import asyncio
+        from app.embeddings.encoder import get_encoder
+        app.state.embed_model = None if settings.local_search_only else await asyncio.to_thread(get_encoder)
+        logger.info("Local search enabled" if settings.local_search_only else "Embedding model loaded")
     except Exception as exc:
         logger.error("Failed to load embedding model: %s", exc, exc_info=True)
         app.state.embed_model = None
@@ -154,14 +152,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         replace_existing=True,
         misfire_grace_time=120,
     )
-    scheduler.add_job(
-        _poll_local,
-        trigger="interval",
-        minutes=interval_minutes,
-        id="local_sync",
-        replace_existing=True,
-        misfire_grace_time=120,
-    )
+    from importlib.util import find_spec
+    if find_spec("app.ingestion.local_sync") is not None:
+        scheduler.add_job(
+            _poll_local,
+            trigger="interval",
+            minutes=interval_minutes,
+            id="local_sync",
+            replace_existing=True,
+            misfire_grace_time=120,
+        )
     scheduler.start()
     logger.info(
         "Scheduler started — polling every %d minutes.", interval_minutes
@@ -169,12 +169,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger.info("=== RAG backend ready ===")
 
-    yield  # ── Application running ──────────────────────────────────────────
+    from app.api.routes.connect import mcp
+    async with mcp.session_manager.run():
+        yield
 
     # ── Shutdown ──────────────────────────────────────────────────────────────
     logger.info("=== RAG backend shutting down ===")
     scheduler.shutdown(wait=False)
     logger.info("Scheduler stopped.")
+    from app.vector_store.pgvector_store import vector_store
+    await vector_store.close()
 
 
 # ── App factory ────────────────────────────────────────────────────────────────
@@ -223,11 +227,13 @@ def create_app() -> FastAPI:
     except ImportError:
         logger.warning("documents router not available yet.")
 
-    try:
-        from app.api.routes.auth import router as auth_router  # type: ignore[import]
-        app.include_router(auth_router, tags=["Auth"])
-    except ImportError:
-        logger.warning("auth router not available yet.")
+    from app.api.routes.auth import router as auth_router
+    app.include_router(auth_router, tags=["Auth"])
+    from app.api.routes import connect, insights, spaces
+    app.include_router(spaces.router)
+    app.include_router(insights.router)
+    app.include_router(connect.router)
+    app.router.routes.append(connect.mcp_route)
 
     # ── Health endpoint ────────────────────────────────────────────────────────
     @app.get("/health", tags=["Health"], summary="Liveness probe")
@@ -240,6 +246,7 @@ def create_app() -> FastAPI:
         return JSONResponse(
             content={
                 "status": "ok",
+                "local_search_only": settings.local_search_only,
                 "embed_model_loaded": embed_ready,
                 "version": "1.0.0",
             }

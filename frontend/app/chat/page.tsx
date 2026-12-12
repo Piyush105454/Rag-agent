@@ -1,616 +1,832 @@
-/**
- * app/chat/page.tsx
- *
- * Modern Enterprise AI Knowledge Assistant Interface.
- * Features:
- *   - Glassmorphic Obsidian Dark Theme with ambient glowing gradients
- *   - Direct Document Upload with drag-and-drop & live indexing progress
- *   - Document library search, filtering by access group, and format badges
- *   - Quick prompt starter cards
- *   - Auto-authenticated dev state with instant token indicator
- */
-
 "use client";
 
-import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
-import clsx from "clsx";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BookOpen,
-  RefreshCw,
-  LogOut,
-  ChevronRight,
-  AlertCircle,
-  Database,
-  Upload,
-  X,
+  Download,
+  BarChart3,
+  ClipboardCheck,
+  Users,
+  UserPlus,
+  ChevronDown,
   FileText,
-  CheckCircle2,
-  Loader2,
+  Bookmark,
+  Cable,
+  Crown,
+  SquarePen,
+  ArrowUpRight,
+  ChevronRight,
+  PanelLeft,
+  Presentation,
+  FileCode2,
+  Library,
+  Plus,
+  RotateCw,
   Search,
-  Sparkles,
-  ShieldCheck,
-  Cpu,
-  Layers,
-  FileCode,
-  FileSpreadsheet,
-  SlidersHorizontal,
+  UploadCloud,
+  X,
 } from "lucide-react";
-
-import { useAuth } from "@/hooks/useAuth";
 import { useStreamingQuery } from "@/hooks/useStreamingQuery";
+import Account from "./account";
+import { useBrief } from "@/hooks/useBrief";
+import {
+  useAuth,
+  accountRequest,
+  accountChanged,
+  type Session,
+} from "@/hooks/useAuth";
 import { getDocuments, uploadDocument } from "@/lib/api";
-import type { Document } from "@/lib/types";
-
-import ChatWindow from "@/components/ChatWindow";
+import Reader, { type Panel } from "./reader";
+import { Brand } from "../brand";
+import "./workspace.css";
+import "./business.css";
+import Review from "./review";
+import Settings, { type Tool } from "./settings";
+type View = Tool | "insights" | "actions" | "search";
+import type { Document, Source } from "@/lib/types";
 import InputBar from "@/components/InputBar";
+import ChatWindow from "@/components/ChatWindow";
 
-// ---------------------------------------------------------------------------
-// Document Sidebar Card with format-specific icons
-// ---------------------------------------------------------------------------
+const groups = ["general", "engineering", "sales", "product"];
 
-function DocumentCard({ doc }: { doc: Document }) {
-  const date = new Date(doc.indexed_at).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-
-  const ext = doc.file_name.split(".").pop()?.toLowerCase();
-
-  const Icon = useMemo(() => {
-    if (ext === "pdf") return FileText;
-    if (ext === "pptx" || ext === "ppt") return Layers;
-    if (ext === "xlsx" || ext === "csv") return FileSpreadsheet;
-    return FileCode;
-  }, [ext]);
-
+function FileIcon({ name }: { name: string }) {
+  const ext = name.split(".").pop()?.toLowerCase();
+  const Icon =
+    ext === "pptx" ? Presentation : ext === "md" ? FileCode2 : FileText;
   return (
-    <div className="group relative px-3 py-2.5 rounded-xl border border-slate-800/60 bg-slate-900/50 hover:bg-slate-800/80 hover:border-slate-700/80 transition-all duration-150 cursor-pointer shadow-sm hover:shadow-md">
-      <div className="flex items-start gap-2.5">
-        <div className="w-7 h-7 rounded-lg bg-slate-800/80 border border-slate-700/50 flex items-center justify-center flex-shrink-0 mt-0.5 group-hover:border-brand-500/50 group-hover:bg-brand-950/30 transition-colors">
-          <Icon className="w-3.5 h-3.5 text-brand-400 group-hover:text-brand-300 transition-colors" />
-        </div>
-        <div className="flex-1 min-w-0">
-          <p
-            className="text-xs text-slate-200 font-medium truncate leading-tight group-hover:text-white transition-colors"
-            title={doc.file_name}
-          >
-            {doc.file_name}
-          </p>
-          <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[9px] font-semibold bg-brand-950/80 text-brand-300 border border-brand-800/40 uppercase tracking-wider">
-              {doc.access_group}
-            </span>
-            <span className="text-[10px] text-slate-500">
-              {doc.chunk_count} chunks · {date}
-            </span>
-          </div>
-        </div>
-      </div>
-    </div>
+    <span className={"file-icon " + ext}>
+      <Icon size={18} />
+    </span>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Upload Document Modal
-// ---------------------------------------------------------------------------
-
-interface UploadModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  onSuccess: () => void;
-  jwt: string | null;
-}
-
-function UploadModal({ isOpen, onClose, onSuccess, jwt }: UploadModalProps) {
-  const [file, setFile] = useState<File | null>(null);
-  const [accessGroup, setAccessGroup] = useState<string>("general");
-  const [isUploading, setIsUploading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState<boolean>(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  if (!isOpen) return null;
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      setFile(e.target.files[0]);
-      setError(null);
-      setSuccessMsg(null);
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      setFile(e.dataTransfer.files[0]);
-      setError(null);
-      setSuccessMsg(null);
-    }
-  };
-
-  const handleUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!file) {
-      setError("Please select a file to upload.");
-      return;
-    }
-
-    setIsUploading(true);
-    setError(null);
-    setSuccessMsg(null);
-
-    try {
-      const res = await uploadDocument(file, accessGroup, jwt || undefined);
-      setSuccessMsg(`Successfully indexed ${res.file_name} (${res.chunks_created} chunks)!`);
-      setFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      onSuccess();
-      setTimeout(() => {
-        onClose();
-        setSuccessMsg(null);
-      }, 1600);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to upload document");
-    } finally {
-      setIsUploading(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-in fade-in duration-150">
-      <div className="w-full max-w-md bg-slate-900/95 border border-slate-800 rounded-2xl shadow-2xl shadow-brand-950/40 overflow-hidden">
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800/80 bg-slate-950/40">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-brand-600/20 border border-brand-500/30 flex items-center justify-center text-brand-400">
-              <Upload className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-slate-100">Upload Knowledge Source</h2>
-              <p className="text-[10px] text-slate-400">Add documents to your vector index</p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            disabled={isUploading}
-            className="text-slate-400 hover:text-slate-200 transition-colors p-1.5 rounded-lg hover:bg-slate-800"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Form */}
-        <form onSubmit={handleUpload} className="p-6 space-y-4">
-          {error && (
-            <div className="p-3 bg-red-950/40 border border-red-700/50 rounded-xl text-xs text-red-300 flex items-start gap-2.5">
-              <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {successMsg && (
-            <div className="p-3 bg-emerald-950/40 border border-emerald-700/50 rounded-xl text-xs text-emerald-300 flex items-start gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
-              <span>{successMsg}</span>
-            </div>
-          )}
-
-          {/* Drag & drop zone */}
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Document File
-            </label>
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragging(true);
-              }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={clsx(
-                "border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition-all duration-200",
-                isDragging
-                  ? "border-brand-400 bg-brand-950/30 scale-[1.01]"
-                  : file
-                  ? "border-brand-500/60 bg-brand-950/20"
-                  : "border-slate-700/80 hover:border-slate-500 bg-slate-950/40 hover:bg-slate-800/40"
-              )}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.pptx,.ppt,.txt,.md"
-                onChange={handleFileChange}
-                className="hidden"
-                disabled={isUploading}
-              />
-              <div className="w-10 h-10 rounded-xl bg-slate-800/80 border border-slate-700/60 mx-auto flex items-center justify-center mb-2.5 text-brand-400">
-                <FileText className="w-5 h-5" />
-              </div>
-              {file ? (
-                <div>
-                  <p className="text-xs font-semibold text-slate-200 truncate">{file.name}</p>
-                  <p className="text-[10px] text-slate-400 mt-0.5">
-                    {(file.size / (1024 * 1024)).toFixed(2)} MB · Ready to parse
-                  </p>
-                </div>
-              ) : (
-                <div>
-                  <p className="text-xs font-medium text-slate-200">
-                    Click to browse or drop file here
-                  </p>
-                  <p className="text-[10px] text-slate-500 mt-1">
-                    Supports PDF, PPTX, TXT, MD up to 200MB
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Access Control Group */}
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Access Permission Group
-            </label>
-            <div className="relative">
-              <select
-                value={accessGroup}
-                onChange={(e) => setAccessGroup(e.target.value)}
-                disabled={isUploading}
-                className="w-full text-xs bg-slate-950/60 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-slate-200 outline-none focus:border-brand-500 transition-colors appearance-none cursor-pointer"
-              >
-                <option value="general">general (Accessible to all company members)</option>
-                <option value="engineering">engineering (Engineering docs & specs)</option>
-                <option value="sales">sales (Sales policy & quotas)</option>
-                <option value="product">product (PRDs & product roadmaps)</option>
-              </select>
-              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500 absolute right-3.5 top-3 pointer-events-none" />
-            </div>
-          </div>
-
-          {/* Buttons */}
-          <div className="flex items-center justify-end gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isUploading}
-              className="px-4 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors rounded-lg hover:bg-slate-800"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={!file || isUploading}
-              className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 disabled:opacity-40 text-white text-xs font-semibold rounded-xl shadow-lg shadow-brand-600/30 transition-all cursor-pointer"
-            >
-              {isUploading ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Chunking & Indexing...</span>
-                </>
-              ) : (
-                <>
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Upload & Index</span>
-                </>
-              )}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Modern Header Bar with Status Pills
-// ---------------------------------------------------------------------------
-
-function HeaderBar({
-  docCount,
-  jwt,
-  onSetJwt,
-  onClearJwt,
-}: {
-  docCount: number;
-  jwt: string | null;
-  onSetJwt: (t: string) => void;
-  onClearJwt: () => void;
-}) {
-  const [showInput, setShowInput] = useState(false);
-  const [inputVal, setInputVal] = useState("");
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (inputVal.trim()) {
-      onSetJwt(inputVal.trim());
-      setInputVal("");
-      setShowInput(false);
-    }
-  };
-
-  return (
-    <header className="flex-shrink-0 flex items-center justify-between px-6 py-3.5 bg-slate-900/60 backdrop-blur-md border-b border-slate-800/80 z-10">
-      <div className="flex items-center gap-3">
-        <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-sm font-semibold text-slate-100 tracking-tight">
-              Enterprise Knowledge Assistant
-            </h1>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-950/60 text-emerald-400 border border-emerald-800/40">
-              Live
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Groq LPU Acceleration · pgvector HNSW · {docCount} sources indexed
-          </p>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-3">
-        {/* Model tags */}
-        <div className="hidden md:flex items-center gap-2">
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/50 border border-slate-700/40 text-[10px] text-slate-300">
-            <Cpu className="w-3 h-3 text-brand-400" />
-            <span>openai/gpt-oss-120b</span>
-          </div>
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/50 border border-slate-700/40 text-[10px] text-slate-300">
-            <ShieldCheck className="w-3 h-3 text-indigo-400" />
-            <span>RBAC Protected</span>
-          </div>
-        </div>
-
-        {/* Auth pill */}
-        {showInput ? (
-          <form onSubmit={handleSubmit} className="flex items-center gap-1.5">
-            <input
-              type="text"
-              value={inputVal}
-              onChange={(e) => setInputVal(e.target.value)}
-              placeholder="Paste JWT token..."
-              className="text-xs bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 outline-none focus:border-brand-500 font-mono w-48"
-              autoFocus
-            />
-            <button
-              type="submit"
-              className="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-medium transition-colors"
-            >
-              Save
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowInput(false)}
-              className="p-1.5 text-slate-400 hover:text-slate-200"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </form>
-        ) : (
-          <div
-            onClick={() => setShowInput(true)}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 cursor-pointer transition-colors"
-            title="Click to view/change JWT token"
-          >
-            <div className="w-2 h-2 rounded-full bg-emerald-400" />
-            <span className="text-xs text-slate-300 font-medium">Full Access</span>
-            <ChevronRight className="w-3 h-3 text-slate-500" />
-          </div>
-        )}
-      </div>
-    </header>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Main Chat Page
-// ---------------------------------------------------------------------------
 
 export default function ChatPage() {
-  const { jwt, isAuthenticated, loginWithToken, clearJwt } = useAuth();
-  const { messages, isStreaming, sendQuery, clearMessages } = useStreamingQuery();
+  const { session, error } = useAuth();
+  if (error)
+    return (
+      <main className="loading-workspace">
+        <Brand />
+        <p role="alert">{error}</p>
+        <a href="/chat">Open my workspace</a>
+        <button className="quiet-action" onClick={() => location.reload()}>
+          Retry
+        </button>
+        <button
+          className="star-action"
+          onClick={() =>
+            accountRequest("logout", {})
+              .then(accountChanged)
+              .catch(() => location.reload())
+          }
+        >
+          Return to demo
+        </button>
+      </main>
+    );
+  if (!session)
+    return (
+      <main className="loading-workspace">
+        <Brand />
+        <p role="status">Opening workspace…</p>
+      </main>
+    );
+  return <WorkspacePage session={session} />;
+}
 
-  const [documents, setDocuments] = useState<Document[]>([]);
-  const [docsLoading, setDocsLoading] = useState(false);
-  const [docsError, setDocsError] = useState<string | null>(null);
-  const [isUploadOpen, setIsUploadOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedGroup, setSelectedGroup] = useState<string>("all");
-
-  // Fetch documents
-  const fetchDocs = useCallback(async () => {
-    setDocsLoading(true);
-    setDocsError(null);
+function WorkspacePage({ session }: { session: Session }) {
+  const workspace = session.id;
+  const [view, show] = useState<View>("search");
+  const [report, setReport] = useState("");
+  const [earlier, setEarlier] = useState("");
+  const [policy, setPolicy] = useState("");
+  const [loadingDemo, loading] = useState(false);
+  async function loadDemo() {
+    loading(true);
+    setNotice("");
     try {
-      const docs = await getDocuments(jwt || undefined);
-      setDocuments(docs);
-    } catch (err) {
-      setDocsError(
-        err instanceof Error ? err.message : "Failed to load documents"
-      );
-      setDocuments([]);
+      const ids: string[] = [];
+      for (const filename of [
+        "sample-operations-earlier.csv",
+        "sample-operations.csv",
+        "sample-service-terms.txt",
+      ]) {
+        const response = await fetch("/" + filename);
+        if (!response.ok) throw Error("Sample unavailable");
+        const file = new File([await response.blob()], filename, {
+          type: filename.endsWith(".txt") ? "text/plain" : "text/csv",
+        });
+        const result = await uploadDocument(file, "general", workspace);
+        ids.push(result.document_id);
+      }
+      await refresh();
+      setReport(ids[1]!);
+      setEarlier(ids[0]!);
+      setPolicy(ids[2]!);
+      bump((v) => v + 1);
+    } catch {
+      setNotice("Unable to load sample files. Refresh and retry.");
+    } finally {
+      loading(false);
+    }
+  }
+  const [reportVersion, bump] = useState(0);
+  const viewer = session.role === "viewer";
+  function navigate(next: View) {
+    show(next);
+    setMobile(false);
+    setNotice("");
+  }
+  useEffect(() => {
+    const route = new URL(location.href).searchParams.get("view");
+    if (
+      route &&
+      ["insights", "upgrade", "spaces", "connect", "actions"].includes(route)
+    )
+      show(route as View);
+  }, []);
+  const { messages, sendQuery, isStreaming, clearMessages } =
+    useStreamingQuery();
+  const [docs, setDocs] = useState<Document[]>([]);
+  const [docsLoading, setDocsLoading] = useState(false);
+  const [research, setResearch] = useState(false);
+  const [scope, setScope] = useState("");
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const { notes, setNotes, title, setTitle, status, dirty, retry } =
+    useBrief(session);
+  const [filter, setFilter] = useState("");
+  const [group, setGroup] = useState("");
+  const [destination, setDestination] = useState("general");
+  const [mobile, setMobile] = useState(false);
+  const [local, setLocal] = useState<boolean | null>();
+  const [pro, setPro] = useState(false);
+  const [error, setError] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [progress, setProgress] = useState("");
+  const [notice, setNotice] = useState("");
+  const [uploadError, setUploadError] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const refresh = useCallback(async () => {
+    setDocsLoading(true);
+    try {
+      setDocs(await getDocuments(workspace));
+      setError("");
+    } catch {
+      setError("Library unavailable. Check your connection and refresh.");
     } finally {
       setDocsLoading(false);
     }
-  }, [jwt]);
+  }, [workspace]);
 
   useEffect(() => {
-    void fetchDocs();
-  }, [fetchDocs]);
+    void refresh();
+  }, [refresh]);
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (!viewer && url.searchParams.has("upload")) {
+      dialog.current?.showModal();
+      url.searchParams.delete("upload");
+      history.replaceState(history.state, "", url);
+    }
+    fetch("/api/backend/health")
+      .then((r) => r.json())
+      .then((d) =>
+        setLocal(
+          typeof d.local_search_only === "boolean" ? d.local_search_only : null,
+        ),
+      )
+      .catch(() => setLocal(null));
+    fetch("/api/plan")
+      .then((r) => r.json())
+      .then((d) => setPro(d.pro))
+      .catch(() => setPro(false));
+  }, []);
 
-  // Filtered documents by search query and access group
-  const filteredDocs = useMemo(() => {
-    return documents.filter((doc) => {
-      const matchesSearch = doc.file_name.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesGroup = selectedGroup === "all" || doc.access_group === selectedGroup;
-      return matchesSearch && matchesGroup;
-    });
-  }, [documents, searchQuery, selectedGroup]);
+  function choose(list: FileList | null) {
+    if (viewer) return;
+    if (!list?.length || progress) return;
+    const selected = Array.from(list);
+    setFiles([]);
+    if (!pro && selected.length > 1)
+      return setUploadError(
+        "Choose one file at a time or upgrade to Pro for batches.",
+      );
+    if (
+      selected.some(
+        (f) =>
+          !/[.](pdf|pptx|txt|md|csv|tsv|xlsx|docx|json)$/i.test(f.name) ||
+          !f.size,
+      )
+    )
+      return setUploadError(
+        "Choose a supported, non-empty document or spreadsheet.",
+      );
+    setFiles(selected);
+    setUploadError("");
+  }
 
-  // Query submission handler
-  const handleSend = useCallback(
-    (question: string) => {
-      void sendQuery(question, jwt || "dev-token");
-    },
-    [jwt, sendQuery]
+  async function indexFiles() {
+    setUploadError("");
+    let reused = 0;
+    try {
+      for (const [i, file] of files.entries()) {
+        setProgress(
+          "Reading " + (i + 1) + " of " + files.length + " · " + file.name,
+        );
+        const result = await uploadDocument(file, destination, workspace);
+        setEarlier("");
+        setPolicy("");
+        setReport(result.document_id);
+        bump((n) => n + 1);
+        if (result.reused) reused++;
+        setFiles((remaining) => remaining.slice(1));
+      }
+      navigate("insights");
+      setNotice(
+        files.length +
+          " ready for review" +
+          (reused ? " · " + reused + " already in your library" : ""),
+      );
+      dialog.current?.close();
+      setMobile(false);
+      setFilter("");
+      setGroup("");
+      setScope("");
+    } catch (e) {
+      setUploadError(
+        e instanceof Error ? e.message : "Upload failed. Try again.",
+      );
+    } finally {
+      setProgress("");
+      await refresh();
+    }
+  }
+
+  async function download(brief = false) {
+    try {
+      const res = await fetch("/api/export", {
+        method: "POST",
+        body: JSON.stringify(brief ? { notes, title } : messages),
+      });
+      if (!res.ok) throw Error();
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await res.blob());
+      link.download = brief ? "folio-brief.md" : "folio.md";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch {
+      setPanel(null);
+      setNotice("Export unavailable. Check your subscription.");
+    }
+  }
+
+  const visible = docs.filter(
+    (d) =>
+      (!group || group === d.access_group) &&
+      d.file_name.toLowerCase().includes(filter.toLowerCase()),
   );
-
+  const open = () => {
+    if (viewer) {
+      setNotice("Only owners and editors can upload reports.");
+      return;
+    }
+    setUploadError("");
+    dialog.current?.showModal();
+  };
+  const ask = (q: string) => {
+    setNotice("");
+    void sendQuery(q, workspace, scope || undefined, research);
+  };
+  const primary = "star-action";
+  function save(source: Source) {
+    if (
+      session.username &&
+      notes.length >= 100 &&
+      !notes.some((n) => n.chunk_id === source.chunk_id)
+    ) {
+      setPanel(null);
+      setNotice(
+        "This brief holds 100 passages. Remove one before saving another.",
+      );
+      return;
+    }
+    setNotes((old) =>
+      old.some((n) => n.chunk_id === source.chunk_id)
+        ? old.filter((n) => n.chunk_id !== source.chunk_id)
+        : [...old, { ...source, note: "" }],
+    );
+  }
+  function read(id: string) {
+    setMobile(false);
+    setPanel({ kind: "document", id, position: 1 });
+  }
+  const evidence = () => {
+    setMobile(false);
+    setPanel({ kind: "evidence" });
+  };
+  const compose = (
+    <InputBar
+      docs={docs}
+      scope={scope}
+      setScope={setScope}
+      research={research}
+      setResearch={setResearch}
+      onSend={ask}
+      disabled={isStreaming}
+      open={open}
+    />
+  );
   return (
-    <div className="flex h-screen overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950/20 text-slate-100">
-      {/* ------------------------------------------------------------------ */}
-      {/* LEFT SIDEBAR                                                         */}
-      {/* ------------------------------------------------------------------ */}
-      <aside className="w-72 flex-shrink-0 flex flex-col bg-slate-950/70 backdrop-blur-xl border-r border-slate-800/80">
-        {/* Brand / Logo */}
-        <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-brand-600 to-indigo-500 flex items-center justify-center flex-shrink-0 shadow-lg shadow-brand-500/20">
-              <Database className="w-4 h-4 text-white" />
-            </div>
-            <div>
-              <p className="text-sm font-bold text-white tracking-tight">RAG Assistant</p>
-              <p className="text-[10px] text-slate-400">Enterprise Knowledge Hub</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Upload Button */}
-        <div className="p-3 border-b border-slate-800/60">
+    <div
+      className="studio"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (!progress && !panel && !dialog.current?.open) {
+          open();
+          choose(e.dataTransfer.files);
+        }
+      }}
+    >
+      {mobile && (
+        <button
+          className="scrim"
+          aria-label="Close library"
+          onClick={() => setMobile(false)}
+        />
+      )}
+      <aside className={mobile ? "shelf mobile" : "shelf"}>
+        <header>
+          <Brand />
+          <button aria-label="Close sidebar" onClick={() => setMobile(false)}>
+            <X size={19} />
+          </button>
+        </header>
+        <button className="space-switch" onClick={() => navigate("spaces")}>
+          <Users size={16} />
+          <span>{session.name}</span>
+          <ChevronDown size={15} />
+        </button>
+        {!viewer && (
+          <button className="star-action" onClick={open}>
+            <Plus size={18} />
+            Upload document
+          </button>
+        )}
+        <button
+          className="shelf-tab"
+          disabled={isStreaming}
+          onClick={() => {
+            navigate("search");
+            clearMessages();
+            setScope("");
+            setMobile(false);
+            setNotice("");
+          }}
+        >
+          <SquarePen size={17} />
+          New chat
+        </button>
+        <button
+          className="shelf-tab"
+          aria-pressed={view === "insights"}
+          onClick={() => navigate("insights")}
+        >
+          <BarChart3 size={17} />
+          Report insights
+        </button>
+        <button
+          className="shelf-tab"
+          aria-pressed={view === "actions"}
+          onClick={() => navigate("actions")}
+        >
+          <ClipboardCheck size={17} />
+          Follow-ups
+        </button>
+        <button className="shelf-tab" onClick={evidence}>
+          <Bookmark size={17} />
+          Saved evidence <b>{notes.length}</b>
+        </button>
+        <div className="rule" />
+        <div className="shelf-label">
+          Library <span>{docs.length}</span>
           <button
-            onClick={() => setIsUploadOpen(true)}
-            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-brand-600 via-indigo-600 to-brand-600 hover:from-brand-500 hover:to-indigo-500 text-white rounded-xl text-xs font-semibold shadow-lg shadow-brand-600/25 transition-all duration-200 cursor-pointer active:scale-[0.98]"
+            aria-label="Refresh library"
+            disabled={docsLoading}
+            onClick={refresh}
           >
-            <Upload className="w-3.5 h-3.5" />
-            <span>+ Upload Document</span>
+            <RotateCw size={14} />
           </button>
         </div>
-
-        {/* Search & Filter Header */}
-        <div className="px-3 pt-3 pb-2 space-y-2 border-b border-slate-800/40">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search documents..."
-              className="w-full bg-slate-900/80 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-brand-500/70 transition-colors"
-            />
-          </div>
-
-          {/* Category Tabs */}
-          <div className="flex items-center gap-1 overflow-x-auto pb-1 scrollbar-none text-[10px]">
-            {["all", "general", "engineering", "sales", "product"].map((grp) => (
-              <button
-                key={grp}
-                onClick={() => setSelectedGroup(grp)}
-                className={clsx(
-                  "px-2 py-0.5 rounded-md font-medium capitalize transition-colors flex-shrink-0",
-                  selectedGroup === grp
-                    ? "bg-brand-600 text-white"
-                    : "bg-slate-800/40 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                )}
-              >
-                {grp}
-              </button>
+        <label className="shelf-filter">
+          <Search size={15} />
+          <input
+            placeholder="Find a document"
+            value={filter}
+            type="search"
+            onChange={(e) => setFilter(e.target.value)}
+          />
+        </label>
+        <select
+          aria-label="Filter library"
+          value={group}
+          onChange={(e) => setGroup(e.target.value)}
+        >
+          <option value="">All groups</option>
+          {groups.map((g) => (
+            <option key={g}>{g}</option>
+          ))}
+        </select>
+        <div className="shelf-files">
+          {error ||
+            (!visible.length && (
+              <p>
+                {docsLoading
+                  ? "Loading…"
+                  : docs.length
+                    ? "No matching files"
+                    : "Add your first document"}
+              </p>
             ))}
-          </div>
-        </div>
-
-        {/* Document list */}
-        <div className="flex-1 overflow-y-auto py-2 px-2.5 space-y-1">
-          <div className="flex items-center justify-between px-1 mb-1">
-            <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
-              {filteredDocs.length} {filteredDocs.length === 1 ? "Source" : "Sources"}
-            </span>
+          {visible.map((d) => (
             <button
-              onClick={() => void fetchDocs()}
-              disabled={docsLoading}
-              className="p-1 rounded-md hover:bg-slate-800 text-slate-500 hover:text-slate-300 transition-colors disabled:opacity-40"
-              title="Refresh sources"
+              key={d.document_id}
+              title={d.file_name}
+              onClick={() => {
+                if (view === "insights") {
+                  setReport(d.document_id);
+                  setEarlier("");
+                  setPolicy("");
+                  bump((n) => n + 1);
+                  setMobile(false);
+                } else read(d.document_id);
+              }}
+              className={
+                (view === "insights"
+                  ? report || docs[0]?.document_id
+                  : scope) === d.document_id
+                  ? "active"
+                  : ""
+              }
             >
-              <RefreshCw className={clsx("w-3 h-3", docsLoading && "animate-spin")} />
+              <FileIcon name={d.file_name} />
+              <span>
+                <strong>{d.file_name}</strong>
+                <small>
+                  {d.access_group} ·{" "}
+                  {new Date(d.indexed_at).toLocaleDateString()}
+                </small>
+              </span>
+            </button>
+          ))}
+        </div>
+        <button
+          onClick={() => navigate("connect")}
+          className="shelf-tab"
+          aria-pressed={view === "connect"}
+        >
+          <Cable size={17} />
+          MCP & API
+        </button>
+        <button onClick={() => navigate("upgrade")} className="upgrade">
+          <Crown size={17} />
+          {pro ? "Folio Pro" : "Upgrade to Pro"} <ChevronRight size={15} />
+        </button>
+      </aside>
+      <main>
+        <header className="desk-header">
+          <button
+            className="open-shelf"
+            aria-label="Open library"
+            onClick={() => setMobile(true)}
+          >
+            <PanelLeft size={19} />
+          </button>
+          <span className="crumb">
+            <Library size={17} /> {session.name} <ChevronRight size={14} />
+          </span>
+          <strong>
+            {view === "search"
+              ? research
+                ? "Research"
+                : "Search"
+              : {
+                  insights: "Insights",
+                  actions: "Follow-ups",
+                  spaces: "Workspaces",
+                  connect: "MCP & API",
+                  upgrade: "Pro",
+                }[view]}
+          </strong>
+          {view !== "search" && (
+            <button
+              aria-label="Back to search"
+              className="back-search"
+              onClick={() => navigate("search")}
+            >
+              <Search size={16} />
+            </button>
+          )}
+          <span className={local === null ? "health offline" : "health"}>
+            {local === null
+              ? "Offline"
+              : local === undefined
+                ? "Connecting"
+                : local
+                  ? "Local index"
+                  : "AI mode"}
+          </span>
+          <button
+            aria-label="Saved evidence"
+            className="panel-btn"
+            onClick={evidence}
+          >
+            <Bookmark size={16} />
+            <span>Evidence</span>
+            {notes.length}
+          </button>
+          {session.role === "owner" && (
+            <button
+              className="panel-btn team-entry"
+              aria-label={
+                session.space ? "Invite teammates" : "Team workspaces"
+              }
+              onClick={() => navigate("spaces")}
+            >
+              <UserPlus size={16} />
+              <span>{session.space ? "Invite" : "Teams"}</span>
+            </button>
+          )}
+          <Account session={session} blocked={!!progress || dirty} />
+          {view === "search" && messages.length > 0 && (
+            <>
+              {pro && (
+                <button
+                  onClick={() => download()}
+                  disabled={isStreaming}
+                  aria-label="Export Markdown"
+                >
+                  <Download size={18} />
+                </button>
+              )}
+              <button
+                title="New chat"
+                disabled={isStreaming}
+                onClick={clearMessages}
+              >
+                <SquarePen size={19} />
+              </button>
+            </>
+          )}
+        </header>
+        {notice && (
+          <div className="toast" role="status">
+            {notice}
+            <button aria-label="Dismiss notice" onClick={() => setNotice("")}>
+              <X size={15} />
             </button>
           </div>
-
-          {/* Loading Skeleton */}
-          {docsLoading && (
-            <div className="space-y-2 px-1 py-2">
-              {[1, 2, 3].map((i) => (
-                <div key={i} className="animate-pulse bg-slate-900/60 rounded-xl p-3 border border-slate-800/40">
-                  <div className="h-3 bg-slate-800 rounded w-3/4 mb-2" />
-                  <div className="h-2 bg-slate-800/60 rounded w-1/2" />
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Document Cards */}
-          {!docsLoading && filteredDocs.length > 0 && (
-            <div className="space-y-1.5">
-              {filteredDocs.map((doc) => (
-                <DocumentCard key={`${doc.file_name}-${doc.access_group}`} doc={doc} />
-              ))}
-            </div>
-          )}
-
-          {/* Empty State */}
-          {!docsLoading && filteredDocs.length === 0 && (
-            <div className="px-3 py-8 text-center">
-              <div className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center mx-auto mb-2.5 text-slate-600">
-                <BookOpen className="w-5 h-5" />
-              </div>
-              <p className="text-xs text-slate-300 font-medium">No documents found</p>
-              <p className="text-[10px] text-slate-500 mt-1 max-w-[180px] mx-auto">
-                {searchQuery
-                  ? "Try adjusting your search filter"
-                  : "Click '+ Upload Document' above to index your first file."}
+        )}
+        {view === "insights" || view === "actions" ? (
+          <Review
+            key={view + reportVersion}
+            initial={report}
+            onSelection={(id) => {
+              setReport(id);
+              setEarlier("");
+              setPolicy("");
+            }}
+            previous={earlier}
+            compare={setEarlier}
+            setPolicy={setPolicy}
+            policy={policy}
+            loadingDemo={loadingDemo}
+            loadDemo={loadDemo}
+            session={session}
+            docs={docs}
+            open={open}
+            read={(id) => setPanel({ kind: "citation", id })}
+            tasks={view === "actions"}
+            goTasks={() => navigate("actions")}
+          />
+        ) : view !== "search" ? (
+          <Settings
+            key={view}
+            session={session}
+            tool={view}
+            pro={pro}
+            activated={() => setPro(true)}
+          />
+        ) : messages.length ? (
+          <>
+            <ChatWindow
+              messages={messages}
+              openSource={(id) => setPanel({ kind: "citation", id })}
+              save={save}
+              saved={notes.map((n) => n.chunk_id)}
+            />
+            <div className="dock">{compose}</div>
+          </>
+        ) : (
+          <div className="start-screen">
+            <section>
+              <div className="tiny-art" aria-hidden />
+              <h1>
+                {research
+                  ? "Compare your sources."
+                  : "What do you want to find?"}
+              </h1>
+              <p>
+                {research
+                  ? "See up to eight passages, prioritizing different documents and pages."
+                  : local || scope
+                    ? "Search by keyword and open the exact passage."
+                    : "Ask a question and follow the citations back to your files."}
               </p>
-            </div>
+              {compose}
+              <div className="quick-review">
+                <button onClick={() => navigate("insights")}>
+                  <BarChart3 size={15} />
+                  Report insights
+                </button>
+                <button onClick={() => navigate("actions")}>
+                  <ClipboardCheck size={15} />
+                  Follow-ups
+                </button>
+              </div>
+              {docs.length ? (
+                <div className="recent">
+                  <header>
+                    <h2>Recent documents</h2>
+                    <span>
+                      {docs.length} {docs.length === 1 ? "file" : "files"}
+                    </span>
+                  </header>
+                  <div>
+                    {docs.slice(0, 3).map((doc) => (
+                      <button
+                        key={doc.document_id}
+                        title={doc.file_name}
+                        onClick={() => read(doc.document_id)}
+                      >
+                        <FileIcon name={doc.file_name} />
+                        <span>
+                          <strong>{doc.file_name}</strong>
+                          <small>Open document</small>
+                        </span>
+                        <ArrowUpRight size={16} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <button className="drop-hint" onClick={open}>
+                  <UploadCloud size={21} />
+                  Drop a file here or browse
+                  <span>PDF · DOCX · XLSX · CSV · PPTX · more</span>
+                </button>
+              )}
+            </section>
+          </div>
+        )}
+        <div className="desk-foot">
+          {session.username ? (
+            <>
+              {status}{" "}
+              {dirty && status !== "Saving…" && (
+                <button onClick={retry}>Retry save</button>
+              )}
+            </>
+          ) : (
+            <>
+              Shared demo · Use sample files only ·{" "}
+              <a href="/chat?account=signup">Create a workspace</a>
+            </>
           )}
         </div>
-
-        {/* Clear chat bottom bar */}
-        <div className="p-3 border-t border-slate-800/80 bg-slate-950/40">
+      </main>
+      {panel && (
+        <Reader
+          upgrade={() => {
+            setPanel(null);
+            navigate("upgrade");
+          }}
+          analyze={(id) => {
+            setEarlier("");
+            setPolicy("");
+            setReport(id);
+            bump((n) => n + 1);
+            setPanel(null);
+            navigate("insights");
+          }}
+          title={title}
+          setTitle={setTitle}
+          panel={panel}
+          change={setPanel}
+          focus={(id) => {
+            navigate("search");
+            setScope(id);
+            setPanel(null);
+            requestAnimationFrame(() =>
+              document
+                .querySelector<HTMLTextAreaElement>(".composer textarea")
+                ?.focus(),
+            );
+          }}
+          notes={notes}
+          save={save}
+          annotate={(id, note) =>
+            setNotes((old) =>
+              old.map((n) => (n.chunk_id === id ? { ...n, note } : n)),
+            )
+          }
+          pro={pro}
+          download={() => download(true)}
+          workspace={workspace}
+          status={status}
+          retry={retry}
+          dirty={dirty}
+        />
+      )}
+      <dialog
+        ref={dialog}
+        aria-label="Upload documents"
+        onCancel={(e) => {
+          if (progress) e.preventDefault();
+        }}
+        className="upload-sheet"
+      >
+        <div className="flex justify-between items-center">
+          <h2 className="text-xl font-semibold">Add to library</h2>
           <button
-            onClick={clearMessages}
-            disabled={messages.length === 0}
-            className="w-full text-xs text-slate-400 hover:text-slate-200 disabled:opacity-30 transition-colors py-2 rounded-xl hover:bg-slate-800/60 border border-slate-800 text-center font-medium"
+            disabled={!!progress}
+            aria-label="Close upload"
+            onClick={() => dialog.current?.close()}
           >
-            Clear conversation
+            <X size={20} />
           </button>
         </div>
-      </aside>
-
-      {/* ------------------------------------------------------------------ */}
-      {/* MAIN CHAT AREA                                                       */}
-      {/* ------------------------------------------------------------------ */}
-      <main className="flex-1 flex flex-col overflow-hidden relative">
-        {/* Top Header */}
-        <HeaderBar
-          docCount={documents.length}
-          jwt={jwt}
-          onSetJwt={loginWithToken}
-          onClearJwt={clearJwt}
-        />
-
-        {/* Chat Window */}
-        <ChatWindow messages={messages} />
-
-        {/* Pinned Input Bar */}
-        <InputBar onSend={handleSend} disabled={isStreaming} />
-      </main>
-
-      {/* Upload Modal */}
-      <UploadModal
-        isOpen={isUploadOpen}
-        onClose={() => setIsUploadOpen(false)}
-        onSuccess={() => void fetchDocs()}
-        jwt={jwt}
-      />
+        <label
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            choose(e.dataTransfer.files);
+          }}
+          className="block my-5 cursor-pointer text-center p-6 border border-dashed border-slate-300 rounded-xl focus-within:border-indigo-600"
+        >
+          <input
+            type="file"
+            className="sr-only"
+            multiple={pro}
+            disabled={!!progress}
+            accept=".pdf,.pptx,.txt,.md,.csv,.tsv,.xlsx,.docx,.json"
+            onChange={(e) => {
+              choose(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <UploadCloud className="mx-auto text-indigo-700 mb-3" />
+          {files.length
+            ? files.map((f) => (
+                <p className="truncate" key={f.name}>
+                  {f.name} · {Math.ceil(f.size / 1024)} KB
+                </p>
+              ))
+            : "Drop here or browse files"}
+          <span className="block mt-2 text-slate-600 text-xs">
+            PDF, Word, PowerPoint, Excel, CSV, TSV, JSON, TXT, MD · 25 MB each ·{" "}
+            {pro ? "Batch uploads" : "One file at a time"}
+          </span>
+        </label>
+        <label className="flex justify-between items-center mb-4">
+          Library group
+          <select
+            disabled={!!progress}
+            className="p-2 rounded-lg bg-slate-100"
+            value={destination}
+            onChange={(e) => setDestination(e.target.value)}
+          >
+            {groups.map((g) => (
+              <option key={g}>{g}</option>
+            ))}
+          </select>
+        </label>
+        <p className="text-xs text-slate-600 mb-4">
+          {session.username
+            ? session.name + " library · " + session.username
+            : "Shared demo. Use sample files only. Sign in for a separate library."}
+        </p>
+        {uploadError && (
+          <p role="alert" className="text-red-700 mb-3 break-words">
+            {uploadError}
+          </p>
+        )}
+        <button
+          className={primary + " w-full break-all"}
+          disabled={!files.length || !!progress}
+          onClick={indexFiles}
+        >
+          {progress || "Upload and analyze"}
+        </button>
+      </dialog>
     </div>
   );
 }

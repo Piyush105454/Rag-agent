@@ -1,0 +1,3 @@
+Delivery service agreement
+On-time delivery must be at least 95%.
+Support tickets must be at most 150.

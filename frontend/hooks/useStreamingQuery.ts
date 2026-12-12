@@ -20,7 +20,12 @@ import type { Message, Source } from "@/lib/types";
 export interface StreamingQueryState {
   messages: Message[];
   isStreaming: boolean;
-  sendQuery: (question: string, jwt: string) => Promise<void>;
+  sendQuery: (
+    question: string,
+    workspace: string,
+    documentId?: string,
+    research?: boolean,
+  ) => Promise<void>;
   clearMessages: () => void;
 }
 
@@ -41,7 +46,12 @@ export function useStreamingQuery(): StreamingQueryState {
   const streamingMsgId = useRef<string | null>(null);
 
   const sendQuery = useCallback(
-    async (question: string, jwt: string): Promise<void> => {
+    async (
+      question: string,
+      workspace: string,
+      documentId?: string,
+      research?: boolean,
+    ): Promise<void> => {
       if (isStreaming) return; // Prevent concurrent queries
 
       // 1. Add user message
@@ -67,7 +77,7 @@ export function useStreamingQuery(): StreamingQueryState {
       // Helper: update the assistant message by ID
       const updateAssistant = (updater: (msg: Message) => Message) => {
         setMessages((prev) =>
-          prev.map((m) => (m.id === assistantMsgId ? updater(m) : m))
+          prev.map((m) => (m.id === assistantMsgId ? updater(m) : m)),
         );
       };
 
@@ -77,7 +87,7 @@ export function useStreamingQuery(): StreamingQueryState {
       };
 
       // 4. Done callback — attach sources + confidence, mark done
-      const onDone = (sources: Source[], confidence: number) => {
+      const onDone = (sources: Source[], confidence?: number) => {
         updateAssistant((m) => ({
           ...m,
           sources,
@@ -100,9 +110,17 @@ export function useStreamingQuery(): StreamingQueryState {
         streamingMsgId.current = null;
       };
 
-      await queryStream(question, jwt, onToken, onDone, onError);
+      await queryStream(
+        question,
+        workspace,
+        onToken,
+        onDone,
+        onError,
+        documentId,
+        research,
+      ).catch(() => onError("Search interrupted. Please try again."));
     },
-    [isStreaming]
+    [isStreaming],
   );
 
   const clearMessages = useCallback(() => {

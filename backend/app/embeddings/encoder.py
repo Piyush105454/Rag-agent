@@ -8,7 +8,7 @@ to run on CPU in production while optionally accelerating on GPU in dev.
 Embeddings are L2-normalised before returning so that cosine similarity equals
 the dot product, compatible with pgvector's <=> (cosine-distance) operator.
 
-The module-level singleton is created once at import time and reused across all
+The module-level singleton is created once on first use and reused across all
 requests, avoiding repeated model loading which is expensive (~seconds).
 """
 
@@ -19,7 +19,7 @@ import threading
 from typing import List
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
+
 
 from app.core.config import settings
 
@@ -41,6 +41,7 @@ class EmbeddingEncoder:
             settings.EMBED_MODEL,
             settings.EMBED_DEVICE,
         )
+        from sentence_transformers import SentenceTransformer
         self._model = SentenceTransformer(
             settings.EMBED_MODEL,
             device=settings.EMBED_DEVICE,
@@ -103,7 +104,3 @@ def get_encoder() -> EmbeddingEncoder:
             if _instance is None:
                 _instance = EmbeddingEncoder()
     return _instance
-
-
-# Eagerly create the singleton so import-time errors surface immediately.
-_encoder: EmbeddingEncoder = get_encoder()

@@ -210,3 +210,84 @@ class SyncState(Base):
 
     def __repr__(self) -> str:
         return f"<SyncState source={self.source!r} last={self.last_sync_time}>"
+
+
+class WorkspaceAccount(Base):
+    """Each account owns one library and a versioned evidence brief."""
+
+    __tablename__ = "workspace_accounts"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    username: Mapped[str] = mapped_column(String(32), unique=True)
+    password_hash: Mapped[str] = mapped_column(Text)
+    brief: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    revision: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+class WorkspaceSession(Base):
+    __tablename__ = "workspace_sessions"
+
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspace_accounts.id", ondelete="CASCADE"), index=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class Space(Base):
+    __tablename__ = "folio_spaces"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    kind: Mapped[str] = mapped_column(String(20))
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("folio_spaces.id"))
+
+
+class Membership(Base):
+    __tablename__ = "folio_members"
+    space_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("folio_spaces.id", ondelete="CASCADE"), primary_key=True)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspace_accounts.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16))
+    brief: Mapped[dict | None] = mapped_column(JSONB)
+    revision: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+class FollowUp(Base):
+    __tablename__ = "folio_actions"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    library: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    title: Mapped[str] = mapped_column(String(240))
+    assignee: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspace_accounts.id"))
+    creator: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspace_accounts.id"))
+    due: Mapped[str] = mapped_column(String(10))
+    sources: Mapped[list] = mapped_column(JSONB)
+    state: Mapped[str] = mapped_column(String(20))
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LibraryKey(Base):
+    __tablename__ = "folio_keys"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    library: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    issuer: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspace_accounts.id", ondelete="CASCADE"))
+    digest: Mapped[str] = mapped_column(String(64), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    expires: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class MetricTarget(Base):
+    __tablename__ = "folio_targets"
+    library: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    metric: Mapped[str] = mapped_column(String(200), primary_key=True)
+    unit: Mapped[str] = mapped_column(String(24), primary_key=True)
+    direction: Mapped[str] = mapped_column(String(8))
+    value: Mapped[float] = mapped_column(Float)
+
+
+class SpaceInvite(Base):
+    __tablename__ = "folio_invites"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    space_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("folio_spaces.id", ondelete="CASCADE"), index=True)
+    issuer: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspace_accounts.id", ondelete="CASCADE"))
+    digest: Mapped[str] = mapped_column(String(64), unique=True)
+    role: Mapped[str] = mapped_column(String(16))
+    expires: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

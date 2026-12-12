@@ -29,6 +29,8 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    local_search_only: bool = False
+
     # ── Database ──────────────────────────────────────────────────────────────
     database_url: str = Field(
         default="postgresql+asyncpg://rag:rag_secret@localhost:5432/rag_db",

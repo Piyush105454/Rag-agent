@@ -1,30 +1,70 @@
-"""
-deps.py -- FastAPI dependency injectors for authentication.
+"""Resolve the signed-in workspace from an opaque, revocable session cookie."""
 
-get_current_user() decodes the Bearer JWT from the Authorization header,
-validates it against settings.JWT_SECRET_KEY, and returns the decoded payload.
-Raises HTTP 401 on any failure.
-"""
-
-from __future__ import annotations
-
+from hashlib import sha256
 from typing import Any
+from uuid import UUID
 
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import HTTPException, Request
 
-security = HTTPBearer(auto_error=False)
+from app.db.session import get_pool
+
+COOKIE = "folio_session"
+GROUPS = ("general", "engineering", "sales", "product")
+PRIVATE_PREFIX = "folio-private:"
 
 
-async def get_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> dict[str, Any]:
-    """
-    JWT authentication is TEMPORARILY DISABLED for easy local testing.
-    Always returns a mock user with full access groups regardless of the token provided.
-    """
-    # Return a mock payload so the user doesn't have to deal with JWT generation
+def session_digest(token: str) -> str:
+    return sha256(token.encode()).hexdigest()
+
+
+async def current_workspace(request: Request) -> dict[str, Any]:
+    token = request.cookies.get(COOKIE)
+    if not token:
+        return {"sub": "shared", "groups": list(GROUPS), "username": None}
+    pool = await get_pool()
+    account = await pool.fetchrow(
+        """
+        SELECT a.id, a.username FROM workspace_accounts a
+        JOIN workspace_sessions s ON s.account_id = a.id
+        WHERE s.digest = $1 AND s.expires_at > now()
+    """,
+        session_digest(token),
+    )
+    if not account:
+        raise HTTPException(401, "Session expired. Sign in again.")
+    key = str(account["id"])
     return {
-        "sub": "local-dev-user",
-        "groups": ["general", "engineering", "sales", "product"]
+        "sub": key,
+        "username": account["username"],
+        "groups": [f"{PRIVATE_PREFIX}{key}:{group}" for group in GROUPS],
     }
+
+
+async def get_current_user(request: Request) -> dict[str, Any]:
+    user = await current_workspace(request)
+    # Detect expired cookies and account changes in other tabs before reading
+    # or writing. The header never grants access on its own.
+    expected = request.headers.get("x-folio-workspace", "shared")
+    account, _, scope = expected.partition(":")
+    if account != user["sub"]:
+        raise HTTPException(409, "Workspace changed. Reload before continuing.")
+    if scope:
+        try:
+            space_id = UUID(scope)
+            account_id = UUID(account)
+        except ValueError:
+            raise HTTPException(403, "Invalid workspace.")
+        pool = await get_pool()
+        role = await pool.fetchval(
+            "SELECT role FROM folio_members WHERE account_id=$1 AND space_id=$2",
+            account_id,
+            space_id,
+        )
+        if not role:
+            raise HTTPException(403, "You no longer have access to this workspace.")
+        user.update(space=space_id, role=role, groups=space_groups(space_id))
+    return user
+
+
+def space_groups(space_id):
+    return [f"{PRIVATE_PREFIX}space:{space_id}:{group}" for group in GROUPS]

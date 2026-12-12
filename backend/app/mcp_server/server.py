@@ -22,7 +22,9 @@ from app.mcp_server import tools as _tools
 
 mcp = FastMCP(
     name="Company Knowledge Assistant",
-    description=(
+    host=os.getenv("MCP_HOST", "127.0.0.1"),
+    port=int(os.getenv("MCP_PORT", "8101")),
+    instructions=(
         "Query internal company documents and list available document sources. "
         "All access is governed by JWT-based group permissions."
     ),
@@ -60,10 +62,4 @@ async def list_available_documents(token: str) -> list:
 # ── Entry point ───────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    from app.core.config import settings  # type: ignore[import]
-
-    mcp.run(
-        transport="sse",
-        host=getattr(settings, "MCP_HOST", "0.0.0.0"),
-        port=int(getattr(settings, "MCP_PORT", 8001)),
-    )
+    mcp.run(transport=os.getenv("MCP_TRANSPORT", "sse"))

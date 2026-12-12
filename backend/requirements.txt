@@ -29,7 +29,7 @@ langgraph>=0.1.0
 groq>=0.9.0
 
 # ── MCP (Model Context Protocol) ─────────────────────────────────────────────
-mcp>=1.0.0
+mcp>=1.9,<2
 
 # ── Scheduling ───────────────────────────────────────────────────────────────
 apscheduler>=3.10.0
@@ -41,7 +41,14 @@ google-auth>=2.29.0
 # ── Document Parsing ─────────────────────────────────────────────────────────
 unstructured[pdf,pptx]>=0.14.0
 pdfplumber>=0.11.0
+pypdf>=5
 python-pptx>=1.0.0
 
 # ── Auth ─────────────────────────────────────────────────────────────────────
 python-jose[cryptography]>=3.3.0
+
+PyJWT>=2.8
+
+openpyxl>=3.1.5,<4
+python-docx>=1.1,<2
+defusedxml>=0.7.1

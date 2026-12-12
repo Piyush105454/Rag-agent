@@ -6,10 +6,8 @@ Wires together:  Parser -> Chunker -> Encoder (+cache) -> PGVectorStore -> FileT
 Key design choices:
 - All chunks in a file are embedded in a single batch call to maximise GPU/CPU
   throughput (encode_batch) rather than embedding one chunk at a time.
-- Re-ingesting the same file_id atomically replaces old chunks: old vectors are
-  deleted from pgvector and the document_chunks mapping is wiped before new data
-  is inserted.  The whole operation runs inside a logical transaction so a
-  partial failure leaves the system consistent.
+- Completed uploads are reused by content, filename and group. Files indexed
+  in local mode can be upgraded to semantic search on a subsequent upload.
 - Blocking I/O (parsing, file walks) is dispatched to a thread-pool executor so
   the asyncio event-loop is never blocked.
 """
@@ -24,19 +22,21 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.config import settings
 from app.embeddings.cache import get_cached, set_cache
 from app.embeddings.encoder import get_encoder
 from app.ingestion import file_tracker
 from app.ingestion.chunker import TokenChunker
 from app.ingestion.parsers.base_parser import ParsedDocument
 from app.ingestion.parsers.pdf_parser import PDFParser
+from app.ingestion.parsers.business import EXTENSIONS, parse_business
 from app.ingestion.parsers.pptx_parser import PPTXParser
 from app.vector_store.pgvector_store import get_vector_store
 from app.vector_store.schemas import ChunkUpsert
 
 logger = logging.getLogger(__name__)
 
-_SUPPORTED_EXTENSIONS = {".pdf", ".pptx", ".ppt", ".txt", ".md"}
+_SUPPORTED_EXTENSIONS = {".pdf", ".pptx", ".ppt", ".txt", ".md"} | EXTENSIONS
 
 
 def _deterministic_chunk_id(file_id: str, page_number: int, chunk_index: int) -> str:
@@ -68,7 +68,6 @@ class IngestionPipeline:
         self._chunker = TokenChunker()
         self._pdf_parser = PDFParser()
         self._pptx_parser = PPTXParser()
-        self._encoder = get_encoder()
 
     # ------------------------------------------------------------------
     # Single-file ingestion
@@ -112,11 +111,20 @@ class IngestionPipeline:
         }
 
         try:
-            # ---- Step 0: Atomic replace — delete old chunks if re-ingesting ----
             store = await get_vector_store()
-            if await file_tracker.file_exists(file_id):
-                await file_tracker.remove_file(file_id)
-                logger.info("Re-ingesting '%s': purged previous records.", file_name)
+            if source == "upload":
+                async with store.pool.acquire() as conn:
+                    count = await conn.fetchval("""
+                        SELECT d.chunk_count FROM documents d
+                        WHERE d.file_id=$1 AND d.access_group=$2 AND d.chunk_count>0
+                        AND d.chunk_count=(SELECT count(*) FROM chunks WHERE document_id=d.id)
+                        AND ($3::boolean OR NOT EXISTS (
+                            SELECT FROM chunks WHERE document_id=d.id AND metadata->>'local_only'='true'
+                        ))
+                    """, file_id, access_group, settings.local_search_only)
+                if count:
+                    stats.update(chunks_created=count, reused=True, document_id=str(uuid.UUID(hashlib.md5(file_id.encode()).hexdigest())))
+                    return stats
 
             # ---- Step 1: Parse ----
             parsed_doc: ParsedDocument = await self._parse_file(file_path, file_name)
@@ -126,22 +134,37 @@ class IngestionPipeline:
             stats["pages_parsed"] = len(parsed_doc.pages)
 
             # ---- Step 2: Chunk ----
-            all_chunks: List[Dict[str, Any]] = []
-            for page in parsed_doc.pages:
-                page_chunks = self._chunker.chunk(
-                    text=page.text,
-                    file_name=file_name,
-                    page_number=page.page_number,
-                )
-                all_chunks.extend(page_chunks)
+            def chunk_pages():
+                all_chunks = []
+                for page in parsed_doc.pages:
+                    page_chunks = self._chunker.chunk(
+                        text=page.text,
+                        file_name=file_name,
+                        page_number=page.page_number,
+                    )
+                    if page.record and page_chunks:
+                        page_chunks[0]["record"] = page.record
+                    all_chunks.extend(page_chunks)
 
+                return all_chunks
+
+            all_chunks = await asyncio.to_thread(chunk_pages)
             if not all_chunks:
+                stats["errors"].append("No readable text found. Try a searchable PDF.")
                 logger.warning("No chunks produced for '%s' — skipping.", file_name)
                 return stats
 
             # ---- Step 3: Embed (batch, with cache) ----
             texts = [c["text"] for c in all_chunks]
-            embeddings = await self._embed_batch_cached(texts)
+            if settings.local_search_only:
+                import numpy as np
+                # Zero vectors are excluded from cosine search and HNSW.
+                embeddings = [np.zeros(384, dtype=np.float32)] * len(texts)
+            else:
+                embeddings = await self._embed_batch_cached(texts)
+
+            if source != "upload" and await file_tracker.file_exists(file_id):
+                await file_tracker.remove_file(file_id)
 
             # ---- Step 4: Record document in DB (satisfies foreign key) ----
             document_id = str(uuid.UUID(hashlib.md5(file_id.encode()).hexdigest()))
@@ -170,6 +193,8 @@ class IngestionPipeline:
                         embedding=embedding,
                         access_group=access_group,
                         metadata={
+                            **({"record": chunk_meta["record"]} if "record" in chunk_meta else {}),
+                            "local_only": settings.local_search_only,
                             "chunk_index": chunk_meta["chunk_index"],
                             "token_count": chunk_meta["token_count"],
                             "source": source,
@@ -179,6 +204,7 @@ class IngestionPipeline:
 
             await store.upsert_chunks(chunk_upserts)
             stats["chunks_created"] = len(chunk_upserts)
+            stats["document_id"] = document_id
 
             logger.info(
                 "Ingested '%s': %d pages, %d chunks.",
@@ -254,15 +280,17 @@ class IngestionPipeline:
             return await self._pdf_parser.parse(file_path)
         elif ext in {".pptx", ".ppt"}:
             return await self._pptx_parser.parse(file_path)
+        elif ext in EXTENSIONS:
+            return await asyncio.to_thread(parse_business, file_path, file_name)
         elif ext in {".txt", ".md"}:
-            text = Path(file_path).read_text(encoding="utf-8", errors="replace")
+            text = await asyncio.to_thread(Path(file_path).read_text, encoding="utf-8", errors="replace")
             from app.ingestion.parsers.base_parser import ParsedPage
             return ParsedDocument(
                 file_name=file_name,
                 source="local",
                 file_id="",
                 access_group="",
-                pages=[ParsedPage(page_number=1, text=text, tables=[])],
+                pages=[ParsedPage(page_number=0, text=text, tables=[])],
             )
         else:
             raise ValueError(f"Unsupported file extension: {ext}")
@@ -272,29 +300,20 @@ class IngestionPipeline:
 
         Returns a list of numpy arrays in the same order as *texts*.
         """
-        import numpy as np
-
         results = [None] * len(texts)
-        uncached_indices: List[int] = []
-        uncached_texts: List[str] = []
+        missing: dict[str, list[int]] = {}
+        for index, text in enumerate(texts):
+            results[index] = get_cached(text)
+            if results[index] is None:
+                missing.setdefault(text, []).append(index)
 
-        for i, text in enumerate(texts):
-            cached = get_cached(text)
-            if cached is not None:
-                results[i] = cached
-            else:
-                uncached_indices.append(i)
-                uncached_texts.append(text)
-
-        if uncached_texts:
-            loop = asyncio.get_event_loop()
-            fresh_embeddings = await loop.run_in_executor(
-                None, self._encoder.encode_batch, uncached_texts
-            )
-            for idx, text, emb in zip(uncached_indices, uncached_texts, fresh_embeddings):
-                set_cache(text, emb)
-                results[idx] = emb
-
+        if missing:
+            encoder = await asyncio.to_thread(get_encoder)
+            vectors = await asyncio.to_thread(encoder.encode_batch, list(missing))
+            for text, vector in zip(missing, vectors, strict=True):
+                set_cache(text, vector)
+                for index in missing[text]:
+                    results[index] = vector
         return results
 
     @staticmethod

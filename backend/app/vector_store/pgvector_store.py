@@ -24,6 +24,7 @@ Schema expected (created by Alembic migrations):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -81,6 +82,7 @@ class PGVectorStore:
         """Close the connection pool gracefully."""
         if self._pool:
             await self._pool.close()
+            self._pool = None
             logger.info("PGVectorStore pool closed.")
 
     @staticmethod
@@ -222,6 +224,7 @@ class PGVectorStore:
                 metadata
             FROM chunks
             WHERE access_group = ANY($2::text[])
+              AND vector_norm(embedding) > 0
             ORDER BY embedding <=> $1
             LIMIT $3
         """
@@ -299,9 +302,12 @@ class PGVectorStore:
 # ---------------------------------------------------------------------------
 vector_store = PGVectorStore()
 
-_store_instance = PGVectorStore()
-async def get_vector_store() -> PGVectorStore:
-    if _store_instance._pool is None:
-        await _store_instance.connect()
-    return _store_instance
+_connect_lock = asyncio.Lock()
 
+
+async def get_vector_store() -> PGVectorStore:
+    if vector_store._pool is None:
+        async with _connect_lock:
+            if vector_store._pool is None:
+                await vector_store.connect()
+    return vector_store
