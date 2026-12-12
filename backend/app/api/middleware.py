@@ -59,6 +59,8 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
         request.state.request_id = request_id
 
         response: Response = await call_next(request)
+        if request.url.path.startswith(("/auth/", "/documents", "/passages", "/query", "/insights", "/v1/", "/mcp")):
+            response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Request-ID"] = request_id
         return response
 

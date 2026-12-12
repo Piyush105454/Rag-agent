@@ -8,15 +8,25 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import clsx from "clsx";
-import { Sparkles, User, Copy, Check, AlertCircle } from "lucide-react";
-import type { Message } from "@/lib/types";
+import { Mark } from "@/app/brand";
+import {
+  Bookmark,
+  BookmarkCheck,
+  FileText,
+  Copy,
+  Check,
+  ArrowUpRight,
+} from "lucide-react";
+import type { Message, Source } from "@/lib/types";
 import LoadingDots from "./LoadingDots";
 import ConfidenceBadge from "./ConfidenceBadge";
 import SourceCitation from "./SourceCitation";
 
 interface MessageBubbleProps {
   message: Message;
+  openSource: (id: string) => void;
+  save: (source: Source) => void;
+  saved: string[];
 }
 
 /** Apply markdown-like transforms to a string and return JSX */
@@ -38,7 +48,7 @@ function renderContent(text: string): React.ReactNode {
         className="my-3 p-3.5 rounded-xl bg-slate-950 border border-slate-800 overflow-x-auto text-xs font-mono text-slate-200 shadow-inner"
       >
         <code>{match[1]?.trim()}</code>
-      </pre>
+      </pre>,
     );
     lastIndex = match.index + match[0].length;
   }
@@ -55,7 +65,7 @@ function renderInline(text: string): React.ReactNode {
   return segments.map((seg, i) => {
     if (seg.startsWith("**") && seg.endsWith("**")) {
       return (
-        <strong key={i} className="font-semibold text-white">
+        <strong key={i} className="font-semibold">
           {seg.slice(2, -2)}
         </strong>
       );
@@ -77,10 +87,18 @@ function renderInline(text: string): React.ReactNode {
   });
 }
 
-export default function MessageBubble({ message }: MessageBubbleProps) {
+export default function MessageBubble({
+  message,
+  openSource,
+  save,
+  saved,
+}: MessageBubbleProps) {
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
-  const rendered = useMemo(() => renderContent(message.content), [message.content]);
+  const rendered = useMemo(
+    () => renderContent(message.content),
+    [message.content],
+  );
 
   const handleCopy = () => {
     if (!message.content) return;
@@ -89,71 +107,77 @@ export default function MessageBubble({ message }: MessageBubbleProps) {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  if (isUser) return <div className="user-query">{message.content}</div>;
+  const excerpts = message.sources?.filter((s) => s.excerpt);
   return (
-    <div className={clsx("flex w-full group", isUser ? "justify-end" : "justify-start")}>
-      <div className={clsx("flex gap-3 max-w-[85%] md:max-w-[78%]", isUser && "flex-row-reverse")}>
-        {/* Avatar */}
-        <div
-          className={clsx(
-            "w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0 mt-0.5 shadow-md",
-            isUser
-              ? "bg-slate-800 border border-slate-700 text-slate-300"
-              : "bg-gradient-to-tr from-brand-600 to-indigo-600 text-white shadow-brand-500/20"
-          )}
-        >
-          {isUser ? <User className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
-        </div>
-
-        {/* Message Container */}
-        <div className={clsx("flex flex-col", isUser ? "items-end" : "items-start")}>
-          <div
-            className={clsx(
-              "relative rounded-2xl px-4 py-3 text-sm leading-relaxed transition-all",
-              isUser
-                ? "bg-gradient-to-r from-brand-600 to-indigo-600 text-white rounded-tr-sm shadow-lg shadow-brand-600/20 font-normal"
-                : "bg-slate-900/90 text-slate-200 rounded-tl-sm border border-slate-800 shadow-md shadow-slate-950/40",
-              message.error && "bg-red-950/40 border-red-700/50 text-red-200"
-            )}
-          >
-            {message.error ? (
-              <div className="flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" />
-                <span>Error: {message.error}</span>
+    <article className="reply">
+      <header>
+        <Mark size={21} />
+        Folio
+        {!message.error && !message.isStreaming && (
+          <button title="Copy response" onClick={handleCopy}>
+            {copied ? <Check size={16} /> : <Copy size={16} />}
+          </button>
+        )}
+      </header>
+      {message.error ? (
+        <p role="alert">{message.error}</p>
+      ) : excerpts?.length ? (
+        <>
+          <h3>{message.content.split("\n")[0]}</h3>
+          {excerpts.map((s) => (
+            <div className="result" key={s.chunk_id}>
+              <div>
+                <button
+                  className="ref-link"
+                  onClick={() => openSource(s.chunk_id)}
+                >
+                  <FileText size={16} />
+                  {s.file} · p. {s.page}
+                  <ArrowUpRight size={15} />
+                </button>
+                <button
+                  aria-label={
+                    saved.includes(s.chunk_id)
+                      ? "Unsave passage"
+                      : "Save passage"
+                  }
+                  onClick={() => save(s)}
+                >
+                  {saved.includes(s.chunk_id) ? (
+                    <BookmarkCheck size={19} />
+                  ) : (
+                    <Bookmark size={19} />
+                  )}
+                </button>
               </div>
-            ) : (
-              <>
-                <div className="whitespace-pre-wrap break-words">{rendered}</div>
-                {message.isStreaming && <LoadingDots className="mt-2" />}
-              </>
-            )}
-
-            {/* Quick Action: Copy Button for assistant responses */}
-            {!isUser && !message.isStreaming && !message.error && message.content && (
-              <button
-                onClick={handleCopy}
-                className="absolute right-2 top-2 p-1 rounded-md opacity-0 group-hover:opacity-100 hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-all duration-150"
-                title="Copy response"
-              >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
-            )}
-          </div>
-
-          {/* Sources & Confidence Meta */}
-          {!message.isStreaming && !message.error && !isUser && (
-            <div className="mt-2 px-1 space-y-1.5 w-full">
-              {message.sources && message.sources.length > 0 && (
-                <SourceCitation sources={message.sources} />
-              )}
-              {typeof message.confidence === "number" && (
-                <div>
-                  <ConfidenceBadge confidence={message.confidence} />
-                </div>
-              )}
+              <p>{s.excerpt}</p>
+              <small>
+                {s.full_match ? "All search terms matched" : "Partial match"}
+              </small>
             </div>
+          ))}
+        </>
+      ) : (
+        <>
+          <div className="break-words">{rendered}</div>
+          {message.isStreaming ? (
+            <LoadingDots />
+          ) : (
+            <>
+              {message.sources?.length ? (
+                <SourceCitation
+                  sources={message.sources}
+                  onSourceClick={(s) => openSource(s.chunk_id)}
+                />
+              ) : null}
+              {typeof message.confidence === "number" && (
+                <ConfidenceBadge confidence={message.confidence} />
+              )}
+            </>
           )}
-        </div>
-      </div>
-    </div>
+        </>
+      )}
+    </article>
   );
 }

@@ -63,6 +63,10 @@ def verify_mcp_auth(token: str) -> User:
         if not isinstance(groups, list):
             raise ToolError("JWT 'groups' claim must be a list.")
 
+        # Browser libraries are session-only. Never grant them via external JWTs.
+        from app.api.deps import PRIVATE_PREFIX
+        if any(not isinstance(g, str) or g.startswith(PRIVATE_PREFIX) for g in groups):
+            raise ToolError("MCP is limited to shared document groups.")
         return User(user_id=user_id, groups=groups, raw=payload)
 
     except ToolError:

@@ -38,8 +38,9 @@ async def run(state: AgentState) -> AgentState:
     user_groups: list = state["user_groups"]
 
     try:
-        encoder = get_encoder()
-        query_vec = encoder.encode(query).tolist()
+        import asyncio
+        encoder = await asyncio.to_thread(get_encoder)
+        query_vec = (await asyncio.to_thread(encoder.encode, query)).tolist()
         store = await get_vector_store()
         chunks = await store.similarity_search(
             query_vec=query_vec,

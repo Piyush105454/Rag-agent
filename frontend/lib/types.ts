@@ -32,10 +32,13 @@ export interface Source {
   page: number;
   /** Unique chunk identifier from the vector DB */
   chunk_id: string;
+  excerpt?: string;
+  full_match?: boolean;
 }
 
 /** A document record returned by GET /documents */
 export interface Document {
+  document_id: string;
   /** Original filename */
   file_name: string;
   /** Access group this document belongs to */

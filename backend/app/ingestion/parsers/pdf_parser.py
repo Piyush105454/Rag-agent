@@ -1,13 +1,13 @@
 ﻿"""
 pdf_parser.py — PDF document parser for the ingestion pipeline.
 
-Primary strategy: use unstructured.partition.pdf which handles complex layouts,
+First extract embedded text with pypdf. For missing text use unstructured.partition.pdf which handles complex layouts,
 multi-column text, embedded tables, and scanned PDFs (via OCR if available).
 
 Fallback strategy: pdfplumber, which provides reliable text and table extraction
 for well-formed PDFs without requiring system-level OCR dependencies.
 
-Both strategies produce one ParsedPage per PDF page.  Tables are extracted and
+These strategies produce one ParsedPage per PDF page.  Tables are extracted and
 appended to the page text as markdown-style plain text for downstream chunking.
 
 Encrypted or corrupt pages are caught, logged as warnings, and skipped so a
@@ -38,6 +38,20 @@ def _table_to_markdown(table: list) -> str:
         if i == 0:
             rows.append("|" + "|".join(["---"] * len(cells)) + "|")
     return "\n".join(rows)
+
+
+def _parse_pdf(file_path: str) -> List[ParsedPage]:
+    """Avoid the layout pipeline for PDFs with an existing text layer."""
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(file_path)
+        pages = [ParsedPage(i, page.extract_text().strip())
+                 for i, page in enumerate(reader.pages)]
+        if pages and all(page.text for page in pages):
+            return pages
+    except Exception:
+        logger.debug("PDF text extraction failed", exc_info=True)
+    return _parse_with_unstructured(file_path)
 
 
 def _parse_with_unstructured(file_path: str) -> List[ParsedPage]:
@@ -118,7 +132,7 @@ def _parse_with_pdfplumber(file_path: str) -> List[ParsedPage]:
 class PDFParser(BaseParser):
     """Parser for .pdf files.
 
-    Tries unstructured first; falls back to pdfplumber on any failure.
+    Tries embedded text then unstructured; falls back to pdfplumber on any failure.
     Running the blocking I/O in a thread-pool executor keeps the event-loop
     free for other coroutines.
     """
@@ -143,8 +157,8 @@ class PDFParser(BaseParser):
 
         pages: List[ParsedPage] = []
         try:
-            pages = await loop.run_in_executor(None, _parse_with_unstructured, file_path)
-            logger.info("Parsed '%s' with unstructured (%d pages).", file_name, len(pages))
+            pages = await loop.run_in_executor(None, _parse_pdf, file_path)
+            logger.info("Parsed '%s' with PDF parser (%d pages).", file_name, len(pages))
         except Exception as primary_exc:
             logger.warning(
                 "unstructured failed for '%s' (%s); falling back to pdfplumber.",

@@ -1,63 +1,71 @@
-﻿/**
- * app/globals.css
- *
- * Global styles for the RAG Knowledge Assistant.
- * Applies dark mode baseline and custom scrollbar styling.
- */
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-
-@layer base {
-  :root {
-    color-scheme: dark;
-  }
-
-  html,
-  body {
-    @apply bg-slate-950 text-slate-100;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  }
-
-  * {
-    @apply border-slate-700;
-  }
-
-  /* Custom scrollbar */
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-
-  ::-webkit-scrollbar-track {
-    @apply bg-slate-900;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    @apply bg-slate-600 rounded-full;
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    @apply bg-slate-500;
-  }
+:root {
+  --paper: #fff;
+  --ink: #151733;
+  --grey: #5c627d;
+  --line: #e2e5f1;
+  --accent: #5540df;
+  --accent-dark: #422bbd;
+  --accent-light: #eeecff;
+  --accent-fill: linear-gradient(115deg, #6251f4, #5036da);
+  --surface: #f6f7fd;
+  --serif: "Newsreader Variable", Georgia, serif;
+  --sans: "DM Sans Variable", Arial, sans-serif;
+  --mono: ui-monospace, monospace;
+  color-scheme: light;
 }
-
-@layer utilities {
-  .scrollbar-thin {
-    scrollbar-width: thin;
-    scrollbar-color: theme("colors.slate.600") theme("colors.slate.900");
-  }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  letter-spacing: -0.02em;
 }
-
-/* Bounce dot keyframes (also defined in tailwind.config.js for purging) */
-@keyframes bounceDot {
-  0%, 80%, 100% {
-    transform: translateY(0);
-    opacity: 0.4;
-  }
-  40% {
-    transform: translateY(-6px);
-    opacity: 1;
+button,
+a,
+input,
+textarea,
+select {
+  touch-action: manipulation;
+}
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+:focus-visible {
+  outline: 3px solid #5842e5b8;
+  outline-offset: 3px;
+}
+::selection {
+  background: #dcd8ff;
+  color: var(--ink);
+}
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 720;
+  font-size: 29px;
+  letter-spacing: -0.065em;
+  line-height: 1;
+}
+.eyebrow {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font: 500 11px/1.45 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.11em;
+}
+.eyebrow:before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
   }
 }

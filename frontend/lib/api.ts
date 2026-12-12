@@ -2,7 +2,7 @@
  * lib/api.ts
  *
  * Typed API client for the RAG Knowledge Assistant backend.
- * All requests include the JWT Authorization header.
+ * Use the session cookie for access and reject stale workspace views.
  * queryStream uses the Fetch ReadableStream API to parse SSE events
  * incrementally, calling callbacks for each token, the final done event,
  * and any error. This keeps streaming logic out of React components.
@@ -11,10 +11,7 @@
 import type { Document, Source } from "./types";
 
 export function getApiBase(): string {
-  if (typeof window !== "undefined" && window.location?.hostname) {
-    return `http://${window.location.hostname}:8000`;
-  }
-  return process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+  return process.env.NEXT_PUBLIC_DIRECT_API || "/api/backend";
 }
 
 // ---------------------------------------------------------------------------
@@ -23,14 +20,13 @@ export function getApiBase(): string {
 
 /**
  * Fetch the list of documents accessible to the authenticated user.
- * The backend filters by access_group derived from the JWT claims.
+ * The backend filters by access_group derived from the session.
  */
-export async function getDocuments(jwt?: string): Promise<Document[]> {
-  const token = jwt || "dev-token";
+export async function getDocuments(workspace: string): Promise<Document[]> {
   const res = await fetch(`${getApiBase()}/documents`, {
     method: "GET",
     headers: {
-      Authorization: `Bearer ${token}`,
+      "X-Folio-Workspace": workspace,
       "Content-Type": "application/json",
     },
     cache: "no-store",
@@ -39,7 +35,7 @@ export async function getDocuments(jwt?: string): Promise<Document[]> {
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(
-      `GET /documents failed: ${res.status} ${res.statusText} — ${body}`
+      `GET /documents failed: ${res.status} ${res.statusText} — ${body}`,
     );
   }
 
@@ -54,9 +50,14 @@ export async function getDocuments(jwt?: string): Promise<Document[]> {
 export async function uploadDocument(
   file: File,
   accessGroup: string,
-  jwt?: string
-): Promise<{ status: string; file_name: string; chunks_created: number }> {
-  const token = jwt || "dev-token";
+  workspace: string,
+): Promise<{
+  document_id: string;
+  reused: boolean;
+  status: string;
+  file_name: string;
+  chunks_created: number;
+}> {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("access_group", accessGroup);
@@ -64,7 +65,7 @@ export async function uploadDocument(
   const res = await fetch(`${getApiBase()}/documents/upload`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${token}`,
+      "X-Folio-Workspace": workspace,
     },
     body: formData,
   });
@@ -74,7 +75,13 @@ export async function uploadDocument(
     throw new Error(`Upload failed (${res.status}): ${errorText}`);
   }
 
-  return (await res.json()) as { status: string; file_name: string; chunks_created: number };
+  return (await res.json()) as {
+    document_id: string;
+    reused: boolean;
+    status: string;
+    file_name: string;
+    chunks_created: number;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -86,29 +93,30 @@ export async function uploadDocument(
  */
 export async function queryStream(
   question: string,
-  jwt: string,
+  workspace: string,
   onToken: (token: string) => void,
-  onDone: (sources: Source[], confidence: number) => void,
-  onError: (errorMessage: string) => void
+  onDone: (sources: Source[], confidence?: number) => void,
+  onError: (errorMessage: string) => void,
+  documentId?: string,
+  research = false,
 ): Promise<void> {
-  const token = jwt || "dev-token";
   let res: Response;
 
   try {
     res = await fetch(`${getApiBase()}/query`, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${token}`,
+        "X-Folio-Workspace": workspace,
         "Content-Type": "application/json",
         Accept: "text/event-stream",
       },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, document_id: documentId, research }),
     });
   } catch (err) {
     onError(
       err instanceof Error
         ? `Network error: ${err.message}`
-        : "Network error: could not reach backend"
+        : "Network error: could not reach backend",
     );
     return;
   }
@@ -164,7 +172,7 @@ export async function queryStream(
       if (parsed.done === true) {
         onDone(
           (parsed.sources as Source[]) ?? [],
-          typeof parsed.confidence === "number" ? parsed.confidence : 0
+          typeof parsed.confidence === "number" ? parsed.confidence : undefined,
         );
         reader.cancel().catch(() => undefined);
         return;
@@ -176,5 +184,5 @@ export async function queryStream(
     }
   }
 
-  onDone([], 0);
+  onError("The connection closed early. Please retry your search.");
 }

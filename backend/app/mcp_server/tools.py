@@ -36,9 +36,12 @@ async def query_company_docs(question: str, token: str) -> dict:
         ToolError: On authentication failure or pipeline error.
     """
     from app.mcp_server.auth import verify_mcp_auth
-    from app.orchestrator.graph import run_rag
-
+    from app.config import settings
     user = verify_mcp_auth(token)
+    if settings.local_search_only:
+        from app.local_search import search
+        return await search(question, user.groups)
+    from app.orchestrator.graph import run_rag
 
     try:
         state = await run_rag(

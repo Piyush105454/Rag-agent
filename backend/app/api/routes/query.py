@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import time
+from uuid import UUID
 from typing import Any, AsyncGenerator, Optional
 
 from fastapi import APIRouter, Depends, Request
@@ -34,7 +35,9 @@ router = APIRouter(tags=["query"])
 
 class QueryRequest(BaseModel):
     question: str
-    user_id: Optional[str] = None   # ignored; user identity comes from JWT
+    research: bool = False
+    document_id: UUID | None = None
+    user_id: Optional[str] = None   # ignored; user identity comes from the workspace session
 
 
 @router.post("/query", summary="Ask a question against indexed documents (SSE stream)")
@@ -45,8 +48,8 @@ async def query(
     """
     Run the RAG pipeline and stream the answer as SSE.
 
-    The user_id in the request body is ignored -- identity and group
-    membership are always sourced from the verified JWT to prevent spoofing.
+    The user_id in the request body is ignored -- identity and groups are resolved
+    from the server-side workspace session.
     """
     user_id: str = current_user["sub"]
     user_groups: list = current_user.get("groups", [])
@@ -59,7 +62,7 @@ async def query(
         return StreamingResponse(error_stream(), media_type="text/event-stream")
 
     return StreamingResponse(
-        _sse_generator(question, user_id, user_groups),
+        _sse_generator(question, user_id, user_groups, body.document_id, body.research),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -72,6 +75,8 @@ async def _sse_generator(
     question: str,
     user_id: str,
     user_groups: list,
+    document_id: UUID | None = None,
+    research: bool = False,
 ) -> AsyncGenerator[str, None]:
     """
     Internal async generator that drives the RAG pipeline and emits SSE events.
@@ -84,6 +89,14 @@ async def _sse_generator(
       4. Emits the final event with sources + confidence + done=true.
       5. Fire-and-forgets log_query().
     """
+    from app.config import settings
+    if settings.local_search_only or research or document_id is not None:
+        from app.local_search import search
+        result = await search(question, user_groups, document_id, research)
+        yield "data: " + json.dumps({"token": result["answer"]}) + "\n\n"
+        yield "data: " + json.dumps({"done": True, "sources": result["sources"]}) + "\n\n"
+        return
+
     from app.orchestrator.graph import rag_graph
     from app.orchestrator.state import initial_state
     from app.logging_.query_logger import log_query

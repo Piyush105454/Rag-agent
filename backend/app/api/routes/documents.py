@@ -7,14 +7,17 @@ directly from the frontend interface.
 
 from __future__ import annotations
 
+from uuid import UUID
 import hashlib
 import os
-import shutil
+import tempfile
+import asyncio
 from typing import Any, List
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+from fastapi import Query, APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 
-from app.api.deps import get_current_user  # type: ignore[import]
+from app.api.deps import GROUPS, get_current_user  # type: ignore[import]
+from app.ingestion.parsers.business import EXTENSIONS
 from app.ingestion.pipeline import ingestion_pipeline  # type: ignore[import]
 
 router = APIRouter(tags=["documents"])
@@ -27,20 +30,36 @@ async def upload_document(
     current_user: dict = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Upload a PDF, PPTX, TXT, or MD file and index it into pgvector."""
-    uploads_dir = "/tmp/uploads"
-    os.makedirs(uploads_dir, exist_ok=True)
-    temp_path = os.path.join(uploads_dir, file.filename)
+    name = os.path.basename(file.filename or "")
+    suffix = os.path.splitext(name)[1].lower()
+    if current_user.get("role") == "viewer":
+        raise HTTPException(403, "Only editors and owners can upload.")
+    if file.size and file.size > 25 * 1024 * 1024:
+        raise HTTPException(413, "Upload files up to 25 MB each.")
+    if suffix not in {".pdf", ".pptx", ".txt", ".md"} | EXTENSIONS:
+        raise HTTPException(415, "Unsupported document type")
+    if current_user.get("username") and access_group in GROUPS:
+        access_group = current_user["groups"][GROUPS.index(access_group)]
+    if access_group not in current_user.get("groups", []):
+        raise HTTPException(403, "Unknown access group")
 
+    def save_upload():
+        digest = hashlib.sha256(f"{access_group}\0{name}\0".encode())
+        with open(temp_path, "wb") as output:
+            while block := file.file.read(1024 * 1024):
+                digest.update(block)
+                output.write(block)
+        return digest.hexdigest()
+
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        temp_path = tmp.name
     try:
-        with open(temp_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
-        file_id = hashlib.sha256(f"{file.filename}:{os.path.getsize(temp_path)}".encode()).hexdigest()[:32]
+        file_id = await asyncio.to_thread(save_upload)
 
         stats = await ingestion_pipeline.ingest_file(
             file_path=temp_path,
             file_id=file_id,
-            file_name=file.filename,
+            file_name=name,
             access_group=access_group,
             source="upload",
         )
@@ -53,8 +72,10 @@ async def upload_document(
 
         return {
             "status": "success",
-            "file_name": file.filename,
-            "access_group": access_group,
+            "document_id": stats.get("document_id"),
+            "reused": stats.get("reused", False),
+            "file_name": name,
+            "access_group": access_group.rsplit(":", 1)[-1],
             "chunks_created": stats.get("chunks_created", 0),
             "pages_parsed": stats.get("pages_parsed", 0),
         }
@@ -80,7 +101,7 @@ async def list_documents(
     """
     Return all documents the authenticated user is allowed to see.
 
-    Access groups are taken exclusively from the verified JWT -- they are
+    Access groups are derived from the current workspace -- they are
     never accepted as query parameters to prevent privilege escalation.
 
     Returns:
@@ -108,4 +129,44 @@ async def list_documents(
         reverse=True,
     )
 
+    if current_user.get("username"):
+        for doc in docs:
+            doc["access_group"] = doc["access_group"].rsplit(":", 1)[-1]
     return docs
+
+
+@router.get("/passages", summary="Read a passage or follow a source citation")
+async def read_passage(
+    document_id: UUID | None = None,
+    chunk_id: str | None = Query(None, min_length=1, max_length=512),
+    position: int = Query(1, ge=1, le=2147483647),
+    current_user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Return one indexed passage, ordered by page and chunk within the page."""
+    from app.vector_store.pgvector_store import get_vector_store
+
+    if (document_id is None) == (chunk_id is None):
+        raise HTTPException(400, "Specify either a document or a citation.")
+    groups = current_user.get("groups", [])
+    store = await get_vector_store()
+    row = await store.pool.fetchrow("""
+        WITH ordered AS (
+            SELECT id, chunk_id,
+                   row_number() OVER (
+                       ORDER BY page_number, (metadata->>'chunk_index')::int, id
+                   ) AS position,
+                   count(*) OVER () AS total
+            FROM chunks
+            WHERE document_id = COALESCE($1::uuid, (
+                SELECT document_id FROM chunks
+                WHERE chunk_id = $2 AND access_group = ANY($3::text[])
+            )) AND access_group = ANY($3::text[])
+        )
+        SELECT c.document_id, c.chunk_id, c.file_name, c.page_number + 1 AS page,
+               c.text, o.position, o.total
+        FROM ordered o JOIN chunks c ON c.id = o.id
+        WHERE CASE WHEN $2::text IS NULL THEN o.position = $4 ELSE o.chunk_id = $2 END
+    """, document_id, chunk_id, groups, position)
+    if row is None:
+        raise HTTPException(404, "Passage unavailable.")
+    return dict(row)

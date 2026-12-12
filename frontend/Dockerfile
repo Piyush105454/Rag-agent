@@ -13,8 +13,8 @@ RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
 # Copy manifest files and install dependencies reproducibly
-COPY package.json ./
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 
 # ── Stage 2: Next.js build ────────────────────────────────────────────────────
 FROM node:20-alpine AS builder
@@ -29,6 +29,7 @@ COPY . .
 
 # Disable Next.js telemetry during build
 ENV NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_PUBLIC_BACKEND_INTERNAL_URL=http://backend:8000
 
 RUN npm run build
 
